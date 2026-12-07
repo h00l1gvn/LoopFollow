@@ -7,17 +7,12 @@ on:
       publish_to_testflight:
         description: Upload the iPhone, iPad, and Apple Watch build to TestFlight
         required: false
-        default: true
+        default: false
         type: boolean
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/build_MooBytePhone.yml
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     permissions:
       contents: read
     steps:
