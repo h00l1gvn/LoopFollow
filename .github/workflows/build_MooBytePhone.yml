@@ -3,6 +3,12 @@ run-name: Build and deliver MooByte to iPhone, iPad, and Apple Watch TestFlight
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_to_testflight:
+        description: Upload the iPhone, iPad, and Apple Watch build to TestFlight
+        required: false
+        default: true
+        type: boolean
   push:
     branches:
       - main
@@ -44,6 +50,7 @@ jobs:
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
 
       - name: Upload MooByte to internal TestFlight
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_to_testflight }}
         run: bundle exec fastlane ios release_MooBytePhone
         env:
           TEAMID: ${{ secrets.TEAMID }}

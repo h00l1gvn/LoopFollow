@@ -3,6 +3,12 @@ run-name: Build and deliver the native MooByte Mac app to TestFlight
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_to_testflight:
+        description: Upload the native Mac app to TestFlight
+        required: false
+        default: true
+        type: boolean
   push:
     branches:
       - main
@@ -45,6 +51,7 @@ jobs:
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
 
       - name: Upload MooByte Mac to internal TestFlight
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_to_testflight }}
         run: bundle exec fastlane mac release_MooByteMac
         env:
           TEAMID: ${{ secrets.TEAMID }}

@@ -333,10 +333,9 @@ platform :ios do
     match(
       type: "appstore",
       platform: "ios",
-      readonly: false,
+      readonly: true,
       git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
       app_identifier: [MOOBYTE_IOS_IDENTIFIER, MOOBYTE_WATCH_IDENTIFIER, MOOBYTE_WIDGET_IDENTIFIER, MOOBYTE_SAFARI_IDENTIFIER, MOOBYTE_SHARE_IDENTIFIER],
-      force: true # MooByte only; register/approve its new share group before dispatch.
     )
     mapping = Actions.lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING]
     update_project_team(path: project_path, teamid: TEAMID)
@@ -588,11 +587,10 @@ platform :mac do
     match(
       type: "appstore",
       platform: "macos",
-      readonly: false,
+      readonly: true,
       additional_cert_types: ["mac_installer_distribution"],
       git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
       app_identifier: [MOOBYTE_MAC_IDENTIFIER, MOOBYTE_MAC_SAFARI_IDENTIFIER],
-      force: true
     )
     mapping = Actions.lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING]
     update_project_team(path: project_path, teamid: TEAMID)
