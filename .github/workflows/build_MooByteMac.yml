@@ -69,6 +69,7 @@ jobs:
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
             fetch --quiet --no-tags --depth 1 https://github.com/h00l1gvn/moobyte-apple-private.git refs/heads/main
           [[ "$(git rev-parse FETCH_HEAD)" == "$NATIVE_SHA" ]]
+          umask 022
           git checkout --quiet --detach "$NATIVE_SHA"
           [[ "$(git rev-parse HEAD)" == "$NATIVE_SHA" ]]
 
@@ -85,7 +86,10 @@ jobs:
         run: |
           exec >/dev/null 2>&1
           set -euo pipefail
-          umask 077
+          # Xcode needs conventional permissions on resources inside a signed bundle.
+          # Source root remains private. No unencrypted package is published by the runner.
+          [[ "$(stat -f '%Lp' MooByteSource)" == 700 ]]
+          umask 022
           bundle exec fastlane mac build_MooByteMac
         env:
           TEAMID: ${{ secrets.TEAMID }}
@@ -135,13 +139,31 @@ jobs:
           printf 'Selected build %s\n' "$number"
 
       - name: Upload MooByte Mac to internal TestFlight
+        id: send
         if: ${{ inputs.publish_to_testflight }}
         shell: bash
         run: |
           exec >/dev/null 2>&1
           set -euo pipefail
           umask 077
-          bundle exec fastlane mac release_MooByteMac
+          package="$PWD/MooByteMac.pkg"
+          if [[ ! -s "$package" ]]; then
+            [[ -s artifacts-moobyte-mac/MooByteMac.pkg ]]
+            cp artifacts-moobyte-mac/MooByteMac.pkg "$package"
+          fi
+          pkgutil --check-signature "$package"
+          # Classify a failed delivery in memory. Never export response text or raw logs.
+          python3 -I - <<'PYTHON'
+          import pathlib,os,re,subprocess
+          result=subprocess.run(["bundle","exec","fastlane","mac","release_MooByteMac"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+          if not result.returncode: raise SystemExit(0)
+          data=result.stdout.decode(errors="ignore").lower()
+          terms=["invalid bundle","already been uploaded","higher than","previously used","invalid signature","not signed","permissions","authentication","not authorized","not found","developer agreement","expired","minimum system","network","timed out","connection","unable to upload","processing","entitlement","provisioning","missing","validation","invalid binary","resource","temporarily unavailable","unauthorized","altool","timeout","not permitted","not readable","transporter","failed to upload","invalid value","error uploading","conflicting","service unavailable","bundle version","duplicate","upload package","sdk","could not locate","no such file","encryption"]
+          flags=sorted({str(i) for i,t in enumerate(terms,1) if t in data})
+          codes=sorted(set(re.findall(r"(?:itms-|error code[: ]+)([0-9]{4,5})\b",data)))[:6]
+          pathlib.Path(os.environ["RUNNER_TEMP"],"delivery-flags").write_text(" ".join(flags+codes) or "0")
+          raise SystemExit(1)
+          PYTHON
         env:
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -149,3 +171,15 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      - name: Report only numeric failure categories
+        if: ${{ failure() && steps.send.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags="0"
+          if [[ -f "$RUNNER_TEMP/delivery-flags" ]]; then
+            flags="$(cat "$RUNNER_TEMP/delivery-flags")"
+          fi
+          [[ "$flags" =~ ^[0-9]{1,5}([ ][0-9]{1,5}){0,50}$ ]]
+          printf 'Delivery categories %s\n' "$flags"
