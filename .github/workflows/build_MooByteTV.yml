@@ -53,8 +53,11 @@ jobs:
           import os,re
           from pathlib import Path
           data=Path(os.environ['RUNNER_TEMP'],'moobyte-test-status').read_text().splitlines()
-          assert len(data)==3
-          for index, row in enumerate(data):
+          assert len(data)==6
+          for index, row in enumerate(data[::2]):
               if not re.fullmatch(str(index)+r" [0-9]{1,6} [0-4] [0-4] [01] [01] [0-4]",row): raise SystemExit(1)
               print("Testing flags",row)
+          for index, row in enumerate(data[1::2]):
+              if not re.fullmatch(str(index)+r" [0-9]{1,6} [0-4] [0-9]{1,5} [0-9]{1,2}",row): raise SystemExit(1)
+              print("Transfer flags",row)
           PYTHON

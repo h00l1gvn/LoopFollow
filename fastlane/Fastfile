@@ -661,10 +661,32 @@ platform :ios do
     items = [MOOBYTE_IOS_IDENTIFIER, MOOBYTE_MAC_IDENTIFIER, MOOBYTE_TV_IDENTIFIER]
     report = []
     items.each_with_index do |identifier, index|
+      report_upload = [index, 0, 0, 0, 0]
       row = [index, 0, 0, 0, 0, 0, 0]
       begin
         app = Spaceship::ConnectAPI::App.find(identifier)
         row[6] = 1
+        begin
+          report_upload = [index, 0, 0, 0, 0]
+          if app.id.to_s.match?(/\A[0-9]{1,16}\z/)
+            path = "v1/apps/#{app.id}/buildUploads"
+            reply = Spaceship::ConnectAPI.client.tunes_request_client.get(path, {"limit"=>15, "sort"=>"-uploadedDate", "fields[buildUploads]"=>"cfBundleShortVersionString,cfBundleVersion,createdDate,state,platform,uploadedDate"})
+            data = reply.body.fetch("data").map { |item| item.fetch("attributes") }
+            choices = data.select { |it| it["cfBundleShortVersionString"] == "1.0" && it["cfBundleVersion"].to_s.match?(/\A[0-9]{1,6}\z/) }
+            current = choices.max_by { |it| [it["cfBundleVersion"].to_i, it["createdDate"].to_s] }
+            if current
+              report_upload[1] = current["cfBundleVersion"].to_i
+              info = current.fetch("state", {})
+              report_upload[2] = {"AWAITING_UPLOAD"=>1,"PROCESSING"=>2,"FAILED"=>3,"COMPLETE"=>4}.fetch(info["state"], 0)
+              diagnostic = info["errors"].to_s
+              report_upload[3] = (diagnostic[/\bITMS-(\d{4,5})\b/i,1] || "0").to_i
+              terms = ["permission", "invalid signature", "invalid bundle", "privacy", "duplicate", "entitlement", "higher than", "version", "package", "invalid binary", "signed", "missing", "provisioning", "not permitted", "executable", "sdk", "invalid", "unsupported", "timeout"]
+              report_upload[4] = diagnostic.empty? || diagnostic == "[]" ? 0 : (terms.find_index { |word| diagnostic.downcase.include?(word) } || 98) + 1
+            end
+          end
+        rescue StandardError
+          report_upload = [index, 0, 0, 0, 99]
+        end
         builds = Spaceship::ConnectAPI::Build.all(app_id: app.id, limit: 5, sort: "-uploadedDate", includes: "buildBetaDetail,preReleaseVersion")
         build = builds.first
         if build && build.version.to_s.match?(/\A[0-9]{1,6}\z/)
@@ -682,6 +704,7 @@ platform :ios do
         # No API response, group, account, tester or error strings enter the report.
       end
       report << row.join(" ")
+      report << report_upload.join(" ")
     end
     File.write(File.join(ENV.fetch("RUNNER_TEMP"), "moobyte-test-status"), report.join("\n") + "\n")
   end
