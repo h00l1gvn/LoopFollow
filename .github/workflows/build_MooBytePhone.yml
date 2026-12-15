@@ -4,38 +4,88 @@ run-name: Build and deliver MooByte to iPhone, iPad, and Apple Watch TestFlight
 on:
   workflow_dispatch:
     inputs:
+      native_sha:
+        description: Full reviewed commit on private main
+        required: true
+        type: string
+      minimum_build_number:
+        description: Minimum build number
+        required: false
+        default: '65'
+        type: string
       publish_to_testflight:
-        description: Upload the iPhone, iPad, and Apple Watch build to TestFlight
+        description: Upload this signed build to internal TestFlight
         required: false
         default: false
         type: boolean
 
+concurrency:
+  group: moobyte-phone-internal
+  cancel-in-progress: false
+
 jobs:
   build:
+    if: github.repository == 'h00l1gvn/LoopFollow' && github.event_name == 'workflow_dispatch'
     runs-on: macos-15-intel
     permissions:
       contents: read
+    env:
+      NATIVE_SHA: ${{ inputs.native_sha }}
+      MOOBYTE_MIN_BUILD_NUMBER: ${{ inputs.minimum_build_number }}
+      FASTLANE_OPT_OUT_USAGE: "1"
+      FASTLANE_SKIP_UPDATE_CHECK: "1"
+      FASTLANE_DISABLE_COLORS: "1"
+      GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Select Xcode
-        run: sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
+      - name: Validate inputs and select Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$NATIVE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$MOOBYTE_MIN_BUILD_NUMBER" =~ ^[1-9][0-9]{0,5}$ ]]
+          (( MOOBYTE_MIN_BUILD_NUMBER >= 65 ))
+          sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
 
       - name: Checkout delivery tools
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          token: ${{ secrets.GH_PAT }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          show-progress: false
 
-      - name: Checkout MooByte source
-        uses: actions/checkout@v5
-        with:
-          repository: h00l1gvn/moobyte-apple-private
-          token: ${{ secrets.GH_PAT }}
-          path: MooByteSource
+      - name: Verify and check out pinned private source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api repos/h00l1gvn/moobyte-apple-private --jq .private)" == true ]]
+          mkdir MooByteSource
+          cd MooByteSource
+          git init --quiet
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --quiet --no-tags --depth 1 https://github.com/h00l1gvn/moobyte-apple-private.git refs/heads/main
+          [[ "$(git rev-parse FETCH_HEAD)" == "$NATIVE_SHA" ]]
+          git checkout --quiet --detach "$NATIVE_SHA"
+          [[ "$(git rev-parse HEAD)" == "$NATIVE_SHA" ]]
 
       - name: Install delivery dependencies
-        run: bundle install
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          bundle install
 
       - name: Build and sign MooByte for iPhone, iPad, and Apple Watch
-        run: bundle exec fastlane ios build_MooBytePhone
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          bundle exec fastlane ios build_MooBytePhone
         env:
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -43,10 +93,53 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      - name: Verify selected build counter
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(cat "$RUNNER_TEMP/moobyte-build-number")"
+          [[ "$number" =~ ^[1-9][0-9]{0,5}$ ]]
+          (( number >= MOOBYTE_MIN_BUILD_NUMBER ))
+          printf 'Selected build %s\n' "$number"
+
+      - name: Validate and protect phone package for local recovery
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          git diff --exit-code "$GITHUB_SHA" -- fastlane/moobyte/
+          python3 - <<'PYTHON'
+          import os, pathlib, plistlib, re, zipfile
+          number=(pathlib.Path(os.environ["RUNNER_TEMP"])/"moobyte-build-number").read_text()
+          with zipfile.ZipFile("MooByte.ipa") as z:
+              paths=[n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist",n)]
+              if len(paths)!=1: raise SystemExit(1)
+              info=plistlib.loads(z.read(paths[0]))
+              if (info.get("CFBundleIdentifier"),info.get("CFBundleShortVersionString"),str(info.get("CFBundleVersion")))!=("local.rabbitload","1.0",number): raise SystemExit(1)
+          PYTHON
+          mkdir "$RUNNER_TEMP/moobyte-protected"
+          node fastlane/moobyte/artifact_crypto.cjs encrypt MooByte.ipa \
+            "$RUNNER_TEMP/moobyte-protected/phone.gcm" "$NATIVE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Preserve only encrypted phone package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: protected-phone-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/moobyte-protected/phone.gcm
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
 
       - name: Upload MooByte to internal TestFlight
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_to_testflight }}
-        run: bundle exec fastlane ios release_MooBytePhone
+        if: ${{ inputs.publish_to_testflight }}
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          bundle exec fastlane ios release_MooBytePhone
         env:
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -54,12 +147,3 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
-
-      - name: Preserve build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: MooBytePhone-build
-          path: |
-            artifacts-moobyte-phone
-            buildlog-moobyte-phone

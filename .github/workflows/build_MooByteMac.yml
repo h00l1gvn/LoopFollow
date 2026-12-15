@@ -4,44 +4,88 @@ run-name: Build and deliver the native MooByte Mac app to TestFlight
 on:
   workflow_dispatch:
     inputs:
-      publish_to_testflight:
-        description: Upload the native Mac app to TestFlight
+      native_sha:
+        description: Full reviewed commit on private main
+        required: true
+        type: string
+      minimum_build_number:
+        description: Minimum build number
         required: false
-        default: true
+        default: '64'
+        type: string
+      publish_to_testflight:
+        description: Upload this signed build to internal TestFlight
+        required: false
+        default: false
         type: boolean
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/build_MooByteMac.yml
-      - fastlane/Fastfile
+
+concurrency:
+  group: moobyte-mac-internal
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.repository == 'h00l1gvn/LoopFollow' && github.event_name == 'workflow_dispatch'
     runs-on: macos-15-intel
     permissions:
       contents: read
+    env:
+      NATIVE_SHA: ${{ inputs.native_sha }}
+      MOOBYTE_MIN_BUILD_NUMBER: ${{ inputs.minimum_build_number }}
+      FASTLANE_OPT_OUT_USAGE: "1"
+      FASTLANE_SKIP_UPDATE_CHECK: "1"
+      FASTLANE_DISABLE_COLORS: "1"
+      GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Select Xcode
-        run: sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
+      - name: Validate inputs and select Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$NATIVE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$MOOBYTE_MIN_BUILD_NUMBER" =~ ^[1-9][0-9]{0,5}$ ]]
+          (( MOOBYTE_MIN_BUILD_NUMBER >= 64 ))
+          sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
 
       - name: Checkout delivery tools
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          token: ${{ secrets.GH_PAT }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          show-progress: false
 
-      - name: Checkout MooByte source
-        uses: actions/checkout@v5
-        with:
-          repository: h00l1gvn/moobyte-apple-private
-          token: ${{ secrets.GH_PAT }}
-          path: MooByteSource
+      - name: Verify and check out pinned private source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api repos/h00l1gvn/moobyte-apple-private --jq .private)" == true ]]
+          mkdir MooByteSource
+          cd MooByteSource
+          git init --quiet
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --quiet --no-tags --depth 1 https://github.com/h00l1gvn/moobyte-apple-private.git refs/heads/main
+          [[ "$(git rev-parse FETCH_HEAD)" == "$NATIVE_SHA" ]]
+          git checkout --quiet --detach "$NATIVE_SHA"
+          [[ "$(git rev-parse HEAD)" == "$NATIVE_SHA" ]]
 
       - name: Install delivery dependencies
-        run: bundle install
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          bundle install
 
       - name: Build and sign the native MooByte Mac app
-        run: bundle exec fastlane mac build_MooByteMac
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          bundle exec fastlane mac build_MooByteMac
         env:
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -49,10 +93,24 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      - name: Verify selected build counter
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(cat "$RUNNER_TEMP/moobyte-build-number")"
+          [[ "$number" =~ ^[1-9][0-9]{0,5}$ ]]
+          (( number >= MOOBYTE_MIN_BUILD_NUMBER ))
+          printf 'Selected build %s\n' "$number"
 
       - name: Upload MooByte Mac to internal TestFlight
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_to_testflight }}
-        run: bundle exec fastlane mac release_MooByteMac
+        if: ${{ inputs.publish_to_testflight }}
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          bundle exec fastlane mac release_MooByteMac
         env:
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -60,12 +118,3 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
-
-      - name: Preserve build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: MooByteMac-build
-          path: |
-            artifacts-moobyte-mac
-            buildlog-moobyte-mac

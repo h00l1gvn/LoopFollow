@@ -4,54 +4,113 @@ run-name: Build and deliver MooByte to private Apple TV TestFlight
 on:
   workflow_dispatch:
     inputs:
-      minimum_build_number:
-        description: 'Optional minimum TV build number after an Apple upload collision'
-        required: false
-        default: ''
+      native_sha:
+        description: Full reviewed commit on private main
+        required: true
         type: string
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/build_MooByteTV.yml
+      minimum_build_number:
+        description: Minimum build number
+        required: false
+        default: '71'
+        type: string
+      publish_to_testflight:
+        description: Upload this signed build to internal TestFlight
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: moobyte-tv-internal
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.repository == 'h00l1gvn/LoopFollow' && github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     permissions:
       contents: read
+    env:
+      NATIVE_SHA: ${{ inputs.native_sha }}
+      MOOBYTE_MIN_BUILD_NUMBER: ${{ inputs.minimum_build_number }}
+      FASTLANE_OPT_OUT_USAGE: "1"
+      FASTLANE_SKIP_UPDATE_CHECK: "1"
+      FASTLANE_DISABLE_COLORS: "1"
+      GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Select Xcode
-        run: sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
+      - name: Validate inputs and select Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$NATIVE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$MOOBYTE_MIN_BUILD_NUMBER" =~ ^[1-9][0-9]{0,5}$ ]]
+          (( MOOBYTE_MIN_BUILD_NUMBER >= 71 ))
+          sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
 
       - name: Checkout delivery tools
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          token: ${{ secrets.GH_PAT }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          show-progress: false
 
-      - name: Checkout MooByte source
-        uses: actions/checkout@v5
-        with:
-          repository: h00l1gvn/moobyte-apple-private
-          token: ${{ secrets.GH_PAT }}
-          path: MooByteSource
+      - name: Verify and check out pinned private source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api repos/h00l1gvn/moobyte-apple-private --jq .private)" == true ]]
+          mkdir MooByteSource
+          cd MooByteSource
+          git init --quiet
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --quiet --no-tags --depth 1 https://github.com/h00l1gvn/moobyte-apple-private.git refs/heads/main
+          [[ "$(git rev-parse FETCH_HEAD)" == "$NATIVE_SHA" ]]
+          git checkout --quiet --detach "$NATIVE_SHA"
+          [[ "$(git rev-parse HEAD)" == "$NATIVE_SHA" ]]
 
       - name: Install delivery dependencies
-        run: bundle install
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          bundle install
 
       - name: Build and sign MooByte TV
-        run: bundle exec fastlane tvos build_MooByteTV
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          bundle exec fastlane tvos build_MooByteTV
         env:
-          MOOBYTE_TV_MIN_BUILD_NUMBER: ${{ inputs.minimum_build_number }}
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
           FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      - name: Verify selected build counter
+        shell: bash
+        run: |
+          set -euo pipefail
+          number="$(cat "$RUNNER_TEMP/moobyte-build-number")"
+          [[ "$number" =~ ^[1-9][0-9]{0,5}$ ]]
+          (( number >= MOOBYTE_MIN_BUILD_NUMBER ))
+          printf 'Selected build %s\n' "$number"
 
       - name: Upload MooByte TV to TestFlight
-        run: bundle exec fastlane tvos release_MooByteTV
+        if: ${{ inputs.publish_to_testflight }}
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          umask 077
+          bundle exec fastlane tvos release_MooByteTV
         env:
           TEAMID: ${{ secrets.TEAMID }}
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -59,12 +118,3 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
-
-      - name: Preserve build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: MooByteTV-build
-          path: |
-            artifacts-moobyte-tv
-            buildlog-moobyte-tv

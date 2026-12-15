@@ -329,7 +329,9 @@ platform :ios do
       initial_build_number: 0
     )
     source_build_number = Integer(File.read(File.join(source_root, "Scripts/generate_project.py"))[/^PHONE_BUILD_VERSION = "(\d+)"$/, 1])
-    next_build_number = [previous + 1, source_build_number].max
+    minimum_build = Integer(ENV.fetch("MOOBYTE_MIN_BUILD_NUMBER", "65"), 10)
+    next_build_number = [previous + 1, source_build_number, minimum_build, 65].max
+    File.write(File.join(ENV.fetch("RUNNER_TEMP"), "moobyte-build-number"), next_build_number.to_s) if ENV["GITHUB_ACTIONS"] == "true"
     match(
       type: "appstore",
       platform: "ios",
@@ -500,15 +502,14 @@ platform :tvos do
       api_key: api_key,
       initial_build_number: 0
     )
-    minimum_build = ENV['MOOBYTE_TV_MIN_BUILD_NUMBER'].to_s.strip
-    unless minimum_build.empty? || minimum_build.match?(/\A[1-9][0-9]*\z/)
-      UI.user_error!('MooByte TV minimum build number must be a positive integer')
-    end
-    next_build_number = [previous + 1, minimum_build.to_i].max
+    source_build_number = Integer(File.read(File.join(source_root, "Scripts/generate_project.py"))[/^TV_BUILD_VERSION = "(\d+)"$/, 1])
+    minimum_build = Integer(ENV.fetch("MOOBYTE_MIN_BUILD_NUMBER", "71"), 10)
+    next_build_number = [previous + 1, source_build_number, minimum_build, 71].max
+    File.write(File.join(ENV.fetch("RUNNER_TEMP"), "moobyte-build-number"), next_build_number.to_s) if ENV["GITHUB_ACTIONS"] == "true"
     match(
       type: "appstore",
       platform: "tvos",
-      readonly: false,
+      readonly: true,
       git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
       app_identifier: [MOOBYTE_TV_IDENTIFIER]
     )
@@ -583,7 +584,10 @@ platform :mac do
       api_key: api_key,
       initial_build_number: 0
     )
-    next_build_number = [previous + 1, 25].max
+    source_build_number = Integer(File.read(File.join(source_root, "Scripts/generate_project.py"))[/^MAC_BUILD_VERSION = "(\d+)"$/, 1])
+    minimum_build = Integer(ENV.fetch("MOOBYTE_MIN_BUILD_NUMBER", "64"), 10)
+    next_build_number = [previous + 1, source_build_number, minimum_build, 64].max
+    File.write(File.join(ENV.fetch("RUNNER_TEMP"), "moobyte-build-number"), next_build_number.to_s) if ENV["GITHUB_ACTIONS"] == "true"
     match(
       type: "appstore",
       platform: "macos",
