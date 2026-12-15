@@ -80,6 +80,7 @@ jobs:
           bundle install
 
       - name: Build and sign MooByte TV
+        id: compile
         shell: bash
         run: |
           exec >/dev/null 2>&1
@@ -93,6 +94,36 @@ jobs:
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+
+      - name: Classify build failure without disclosing the log
+        if: ${{ failure() && steps.compile.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PYTHON' 2>/dev/null
+          from pathlib import Path
+          import re
+          root = Path("MooByteSource")
+          files = sorted(str(p.relative_to(root)) for p in root.rglob("*.swift") if not p.is_symlink())
+          locations = set()
+          categories = set()
+          types = ("unable to type-check", "cannot find", "no member", "ambiguous use", "cannot convert", "is unavailable", "main actor", "conformance", "code signing", "provisioning profile", "certificate", "exportarchive", "undefined symbols", "linker command", "disk space", "requires xcode")
+          for directory in (Path("."), Path("fastlane")):
+              for log in (directory / "buildlog-moobyte-tv").glob("*.log"):
+                  if log.is_symlink() or not log.is_file():
+                      continue
+                  with log.open(errors="ignore") as handle:
+                      for line in handle:
+                          if "error:" not in line.lower():
+                              continue
+                          for i, token in enumerate(types, 1):
+                              if token in line.lower():
+                                  categories.add(i)
+                          m = re.search(r"MooByteSource/([^:\n]+[.]swift):([0-9]{1,5}):[0-9]+: error:", line)
+                          if m and m[1] in files and len(locations) < 6:
+                              locations.add((files.index(m[1])+1,int(m[2])))
+          print("Build categories", sorted(categories), "positions", sorted(locations))
+          PYTHON
 
       - name: Verify selected build counter
         shell: bash
