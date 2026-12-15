@@ -11,7 +11,7 @@ on:
 jobs:
   status:
     if: github.repository == 'h00l1gvn/LoopFollow' && github.event_name == 'workflow_dispatch' && inputs.status_only && github.ref == 'refs/heads/codex/moobyte-testflight-status-20261215'
-    runs-on: macos-26
+    runs-on: macos-15-intel
     permissions:
       contents: read
     env:
