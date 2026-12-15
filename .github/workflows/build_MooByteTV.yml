@@ -1,151 +1,60 @@
-name: Build MooByte TV
-run-name: Build and deliver MooByte to private Apple TV TestFlight
-
+name: Check MooByte TestFlight
+run-name: Read internal build status
 on:
   workflow_dispatch:
     inputs:
-      native_sha:
-        description: Full reviewed commit on private main
+      status_only:
+        description: Read internal testing status
         required: true
-        type: string
-      minimum_build_number:
-        description: Minimum build number
-        required: false
-        default: '71'
-        type: string
-      publish_to_testflight:
-        description: Upload this signed build to internal TestFlight
-        required: false
-        default: false
         type: boolean
-
-concurrency:
-  group: moobyte-tv-internal
-  cancel-in-progress: false
-
+        default: false
 jobs:
-  build:
-    if: github.repository == 'h00l1gvn/LoopFollow' && github.event_name == 'workflow_dispatch'
+  status:
+    if: github.repository == 'h00l1gvn/LoopFollow' && github.event_name == 'workflow_dispatch' && inputs.status_only && github.ref == 'refs/heads/codex/moobyte-testflight-status-20261215'
     runs-on: macos-26
     permissions:
       contents: read
     env:
-      NATIVE_SHA: ${{ inputs.native_sha }}
-      MOOBYTE_MIN_BUILD_NUMBER: ${{ inputs.minimum_build_number }}
       FASTLANE_OPT_OUT_USAGE: "1"
       FASTLANE_SKIP_UPDATE_CHECK: "1"
       FASTLANE_DISABLE_COLORS: "1"
       GIT_TERMINAL_PROMPT: "0"
     steps:
-      - name: Validate inputs and select Xcode
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$NATIVE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          [[ "$MOOBYTE_MIN_BUILD_NUMBER" =~ ^[1-9][0-9]{0,5}$ ]]
-          (( MOOBYTE_MIN_BUILD_NUMBER >= 71 ))
-          sudo xcode-select --switch /Applications/Xcode_26.2.app/Contents/Developer
-
       - name: Checkout delivery tools
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           show-progress: false
-
-      - name: Verify and check out pinned private source
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
-        run: |
-          exec >/dev/null 2>&1
-          set -euo pipefail
-          umask 077
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          [[ "$(gh api repos/h00l1gvn/moobyte-apple-private --jq .private)" == true ]]
-          mkdir MooByteSource
-          cd MooByteSource
-          git init --quiet
-          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-            fetch --quiet --no-tags --depth 1 https://github.com/h00l1gvn/moobyte-apple-private.git refs/heads/main
-          [[ "$(git rev-parse FETCH_HEAD)" == "$NATIVE_SHA" ]]
-          git checkout --quiet --detach "$NATIVE_SHA"
-          [[ "$(git rev-parse HEAD)" == "$NATIVE_SHA" ]]
-
-      - name: Install delivery dependencies
+      - name: Install existing delivery dependencies
         shell: bash
         run: |
           exec >/dev/null 2>&1
           set -euo pipefail
           bundle install
-
-      - name: Build and sign MooByte TV
-        id: compile
+      - name: Check internal build processing
         shell: bash
         run: |
           exec >/dev/null 2>&1
           set -euo pipefail
           umask 077
-          bundle exec fastlane tvos build_MooByteTV
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git diff --exit-code "$GITHUB_SHA" -- fastlane/
+          bundle exec fastlane ios read_MooByteStatus
         env:
-          TEAMID: ${{ secrets.TEAMID }}
-          GH_PAT: ${{ secrets.GH_PAT }}
           FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
-          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
-
-      - name: Classify build failure without disclosing the log
-        if: ${{ failure() && steps.compile.outcome == 'failure' }}
+      - name: Report only numeric version and status flags
         shell: bash
         run: |
           set -euo pipefail
-          python3 -I - <<'PYTHON' 2>/dev/null
+          python3 -I - <<'PYTHON'
+          import os,re
           from pathlib import Path
-          import re
-          root = Path("MooByteSource")
-          files = sorted(str(p.relative_to(root)) for p in root.rglob("*.swift") if not p.is_symlink())
-          locations = set()
-          categories = set()
-          types = ("unable to type-check", "cannot find", "no member", "ambiguous use", "cannot convert", "is unavailable", "main actor", "conformance", "code signing", "provisioning profile", "certificate", "exportarchive", "undefined symbols", "linker command", "disk space", "requires xcode")
-          for directory in (Path("."), Path("fastlane")):
-              for log in (directory / "buildlog-moobyte-tv").glob("*.log"):
-                  if log.is_symlink() or not log.is_file():
-                      continue
-                  with log.open(errors="ignore") as handle:
-                      for line in handle:
-                          if "error:" not in line.lower():
-                              continue
-                          for i, token in enumerate(types, 1):
-                              if token in line.lower():
-                                  categories.add(i)
-                          m = re.search(r"MooByteSource/([^:\n]+[.]swift):([0-9]{1,5}):[0-9]+: error:", line)
-                          if m and m[1] in files and len(locations) < 6:
-                              locations.add((files.index(m[1])+1,int(m[2])))
-          print("Build categories", sorted(categories), "positions", sorted(locations))
+          data=Path(os.environ['RUNNER_TEMP'],'moobyte-test-status').read_text().splitlines()
+          assert len(data)==3
+          for index, row in enumerate(data):
+              if not re.fullmatch(str(index)+r" [0-9]{1,6} [0-4] [0-4] [01] [01] [0-4]",row): raise SystemExit(1)
+              print("Testing flags",row)
           PYTHON
-
-      - name: Verify selected build counter
-        shell: bash
-        run: |
-          set -euo pipefail
-          number="$(cat "$RUNNER_TEMP/moobyte-build-number")"
-          [[ "$number" =~ ^[1-9][0-9]{0,5}$ ]]
-          (( number >= MOOBYTE_MIN_BUILD_NUMBER ))
-          printf 'Selected build %s\n' "$number"
-
-      - name: Upload MooByte TV to TestFlight
-        if: ${{ inputs.publish_to_testflight }}
-        shell: bash
-        run: |
-          exec >/dev/null 2>&1
-          set -euo pipefail
-          umask 077
-          bundle exec fastlane tvos release_MooByteTV
-        env:
-          TEAMID: ${{ secrets.TEAMID }}
-          GH_PAT: ${{ secrets.GH_PAT }}
-          FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
-          FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
-          FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
-          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
