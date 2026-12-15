@@ -1,16 +1,16 @@
 name: Check MooByte TestFlight
-run-name: Read internal build status
+run-name: Verify TV 72 internal distribution
 on:
   workflow_dispatch:
     inputs:
-      status_only:
-        description: Read internal testing status
+      internal_72:
+        description: Check the household group before adding TV 72
         required: true
         type: boolean
         default: false
 jobs:
   status:
-    if: github.repository == 'h00l1gvn/LoopFollow' && github.event_name == 'workflow_dispatch' && inputs.status_only && github.ref == 'refs/heads/codex/moobyte-testflight-status-20261215'
+    if: github.repository == 'h00l1gvn/LoopFollow' && github.event_name == 'workflow_dispatch' && inputs.internal_72 && github.ref == 'refs/heads/codex/moobyte-tv-internal-72-20261215'
     runs-on: macos-15-intel
     permissions:
       contents: read
@@ -40,7 +40,7 @@ jobs:
           umask 077
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           git diff --exit-code "$GITHUB_SHA" -- fastlane/
-          bundle exec fastlane ios read_MooByteStatus
+          bundle exec fastlane ios verify_MooByteTV72
         env:
           FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
           FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
@@ -55,6 +55,6 @@ jobs:
           data=Path(os.environ['RUNNER_TEMP'],'moobyte-test-status').read_text().splitlines()
           assert len(data)==3
           for index, row in enumerate(data):
-              if not re.fullmatch(str(index)+r" [0-9]{1,6} [0-4] [0-4] [01] [01] [0-4]",row): raise SystemExit(1)
+              if not re.fullmatch(str(index)+r" [0-9]{1,6} [0-4] [0-4] [01] [01] [0-9]",row): raise SystemExit(1)
               print("Testing flags",row)
           PYTHON

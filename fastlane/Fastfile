@@ -651,8 +651,8 @@ platform :mac do
 end
 
 platform :ios do
-  desc "Read processing and internal testing status for existing MooByte builds"
-  lane :read_MooByteStatus do
+  desc "Complete TV 72 internal testing only for the known group when still absent"
+  lane :verify_MooByteTV72 do
     app_store_connect_api_key(
       key_id: FASTLANE_KEY_ID,
       issuer_id: FASTLANE_ISSUER_ID,
@@ -677,6 +677,31 @@ platform :ios do
           row[6] = 3
           row[5] = groups.any? { |g| g.fetch_builds.any? { |b| b.id == build.id } } ? 1 : 0
           row[6] = 4
+          if index == 2 && row[1..5] == [72,2,2,1,0] && ENV.fetch("GITHUB_RUN_ATTEMPT") == "1"
+            require "digest"
+            require "time"
+            row[6] = 5
+            observed = Time.parse(build.uploaded_date.to_s).utc
+            identity = app.bundle_id == MOOBYTE_TV_IDENTIFIER && build.pre_release_version.platform == "TV_OS"
+            fresh = observed.between?(Time.utc(2026,12,15,13,13,39),Time.utc(2026,12,15,13,22,20))
+            if identity && fresh
+              row[6] = 6
+              selected = groups.select { |g| Digest::SHA256.hexdigest(g.name.to_s) == "da8961c8c735ee0333020171b4ac5af877cae3e24c9c8b0c96e868159dbfba77" }
+              if selected.size == 1 && selected.first.is_internal_group == true
+                group = selected.first
+                row[6] = 7
+                if group.fetch_builds.none? { |b| b.id == build.id }
+                  row[6] = 8
+                  build.add_beta_groups(beta_groups: [group])
+                  row[6] = 9
+                end
+                sleep(5)
+                row[5] = group.fetch_builds.any? { |b| b.id == build.id } ? 1 : 0
+                current = Spaceship::ConnectAPI::Build.get(build_id: build.id, includes: "buildBetaDetail")
+                row[3] = 3 if current.build_beta_detail&.internal_build_state == "IN_BETA_TESTING"
+              end
+            end
+          end
         end
       rescue StandardError
         # No API response, group, account, tester or error strings enter the report.
